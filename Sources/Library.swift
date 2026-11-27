@@ -9,6 +9,33 @@ struct Book: Codable, Equatable {
     var fileName: String { id + ".pdf" }
 }
 
+enum BookSize: Int, CaseIterable {
+    case small, medium, large
+
+    private static let key = "bookSize"
+
+    static var current: BookSize {
+        get { BookSize(rawValue: UserDefaults.standard.object(forKey: key) as? Int ?? 1) ?? .medium }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: key) }
+    }
+
+    var title: String {
+        switch self {
+        case .small: return "Маленькие"
+        case .medium: return "Средние"
+        case .large: return "Большие"
+        }
+    }
+
+    var minWidth: CGFloat {
+        switch self {
+        case .small: return 130
+        case .medium: return 180
+        case .large: return 250
+        }
+    }
+}
+
 final class Library {
     static let shared = Library()
     static let didChange = Notification.Name("LibraryDidChange")
@@ -75,6 +102,10 @@ final class Library {
         guard let i = books.firstIndex(where: { $0.id == id }) else { return }
         books[i].lastPage = page
         save(notify: false)
+    }
+
+    func dropThumbnail(_ id: String) {
+        thumbCache.removeObject(forKey: id as NSString)
     }
 
     func thumbnail(for book: Book, completion: @escaping (UIImage?) -> Void) {

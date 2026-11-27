@@ -4,7 +4,6 @@ import UniformTypeIdentifiers
 final class BookCell: UICollectionViewCell {
     static let reuseID = "BookCell"
     let cover = UIImageView()
-    let label = UILabel()
     var bookID = ""
 
     override init(frame: CGRect) {
@@ -16,23 +15,12 @@ final class BookCell: UICollectionViewCell {
         cover.layer.borderWidth = 0.5
         cover.layer.borderColor = UIColor.separator.cgColor
         cover.translatesAutoresizingMaskIntoConstraints = false
-
-        label.font = .preferredFont(forTextStyle: .footnote)
-        label.textColor = .label
-        label.textAlignment = .center
-        label.numberOfLines = 2
-        label.translatesAutoresizingMaskIntoConstraints = false
-
         contentView.addSubview(cover)
-        contentView.addSubview(label)
         NSLayoutConstraint.activate([
             cover.topAnchor.constraint(equalTo: contentView.topAnchor),
+            cover.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
             cover.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            cover.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            cover.heightAnchor.constraint(equalTo: cover.widthAnchor, multiplier: 1.4),
-            label.topAnchor.constraint(equalTo: cover.bottomAnchor, constant: 6),
-            label.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            label.trailingAnchor.constraint(equalTo: contentView.trailingAnchor)
+            cover.trailingAnchor.constraint(equalTo: contentView.trailingAnchor)
         ])
     }
 
@@ -69,17 +57,18 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         } else {
             navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .add,
                                                                target: self, action: #selector(addTapped))
-            navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "trash"), style: .plain,
-                                                                target: self, action: #selector(openTrash))
+            navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"),
+                                                                menu: makeMenu())
         }
 
         let layout = UICollectionViewCompositionalLayout { _, env in
             let width = env.container.effectiveContentSize.width
             let inset: CGFloat = 24
             let spacing: CGFloat = 24
-            let cols = max(2, Int((width - inset * 2 + spacing) / (180 + spacing)))
+            let minW = BookSize.current.minWidth
+            let cols = max(2, Int((width - inset * 2 + spacing) / (minW + spacing)))
             let itemW = (width - inset * 2 - spacing * CGFloat(cols - 1)) / CGFloat(cols)
-            let itemH = itemW * 1.4 + 52
+            let itemH = itemW * 1.4
             let item = NSCollectionLayoutItem(layoutSize: .init(widthDimension: .fractionalWidth(1),
                                                                 heightDimension: .fractionalHeight(1)))
             let group = NSCollectionLayoutGroup.horizontal(
@@ -114,17 +103,34 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        collectionView.collectionViewLayout.invalidateLayout()
         reload()
+    }
+
+    private func makeMenu() -> UIMenu {
+        let sizes = BookSize.allCases.map { size in
+            UIAction(title: size.title, state: BookSize.current == size ? .on : .off) { [weak self] _ in
+                BookSize.current = size
+                self?.collectionView.collectionViewLayout.invalidateLayout()
+                self?.reload()
+            }
+        }
+        let sizeMenu = UIMenu(title: "Размер книг", image: UIImage(systemName: "square.grid.2x2"), children: sizes)
+        let hasTrash = !Library.shared.list(trash: true).isEmpty
+        let trashAction = UIAction(title: "Корзина",
+                                   image: UIImage(systemName: hasTrash ? "trash.fill" : "trash")) { [weak self] _ in
+            self?.openTrash()
+        }
+        return UIMenu(children: [sizeMenu, trashAction])
     }
 
     @objc private func reload() {
         books = Library.shared.list(trash: trash)
         emptyLabel.isHidden = !books.isEmpty
-        if !trash {
-            let hasTrash = !Library.shared.list(trash: true).isEmpty
-            navigationItem.rightBarButtonItem?.image = UIImage(systemName: hasTrash ? "trash.fill" : "trash")
-        } else {
+        if trash {
             navigationItem.rightBarButtonItem?.isEnabled = !books.isEmpty
+        } else {
+            navigationItem.rightBarButtonItem?.menu = makeMenu()
         }
         collectionView.reloadData()
     }
@@ -138,7 +144,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         present(picker, animated: true)
     }
 
-    @objc private func openTrash() {
+    private func openTrash() {
         navigationController?.pushViewController(LibraryViewController(trash: true), animated: true)
     }
 
@@ -166,7 +172,8 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: BookCell.reuseID, for: indexPath) as! BookCell
         let book = books[indexPath.item]
         cell.bookID = book.id
-        cell.label.text = book.title
+        cell.isAccessibilityElement = true
+        cell.accessibilityLabel = book.title
         cell.cover.image = nil
         Library.shared.thumbnail(for: book) { [weak cell] img in
             if cell?.bookID == book.id { cell?.cover.image = img }
