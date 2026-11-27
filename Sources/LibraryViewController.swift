@@ -63,8 +63,8 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
 
         let layout = UICollectionViewCompositionalLayout { _, env in
             let width = env.container.effectiveContentSize.width
-            let inset: CGFloat = 24
-            let spacing: CGFloat = 24
+            let inset: CGFloat = 10
+            let spacing: CGFloat = 10
             let minW = BookSize.current.minWidth
             let cols = max(2, Int((width - inset * 2 + spacing) / (minW + spacing)))
             let itemW = (width - inset * 2 - spacing * CGFloat(cols - 1)) / CGFloat(cols)
@@ -77,7 +77,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
             group.interItemSpacing = .fixed(spacing)
             let section = NSCollectionLayoutSection(group: group)
             section.interGroupSpacing = spacing
-            section.contentInsets = NSDirectionalEdgeInsets(top: 24, leading: inset, bottom: 24, trailing: inset)
+            section.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: inset, bottom: 10, trailing: inset)
             return section
         }
 
@@ -185,7 +185,7 @@ final class LibraryViewController: UIViewController, UICollectionViewDataSource,
         collectionView.deselectItem(at: indexPath, animated: true)
         guard !trash else { return }
         let book = books[indexPath.item]
-        navigationController?.pushViewController(ReaderViewController(book: book), animated: true)
+        BookViewer.present(book: book, from: self) { [weak self] in self?.reload() }
     }
 
     func collectionView(_ collectionView: UICollectionView,

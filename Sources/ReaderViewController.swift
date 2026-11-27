@@ -2,119 +2,91 @@ import UIKit
 import PDFKit
 import QuickLook
 
-final class ReaderViewController: UIViewController, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
+/// У QuickLook в качестве названия показывается previewItemTitle
+final class BookItem: NSObject, QLPreviewItem {
+    let url: URL
+    let title: String
+
+    init(url: URL, title: String) {
+        self.url = url
+        self.title = title
+    }
+
+    var previewItemURL: URL? { url }
+    var previewItemTitle: String? { title }
+}
+
+/// Открывает книгу в системном просмотрщике (как в «Файлах»): страницы слева, разметка и т.д.
+final class BookViewer: NSObject, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
+    private static var current: BookViewer?
+
     private let book: Book
-    private let pdfView = PDFView()
-    private let thumbs = PDFThumbnailView()
-    private var thumbsWidth: NSLayoutConstraint!
+    private let item: BookItem
+    private let onClose: () -> Void
+    private weak var ql: QLPreviewController?
+    private var timer: Timer?
     private var restored = false
 
-    private let sidebarKey = "sidebarOn"
-    private let sidebarWidth: CGFloat = 130
-    private var sidebarOn: Bool {
-        get { UserDefaults.standard.bool(forKey: sidebarKey) }
-        set { UserDefaults.standard.set(newValue, forKey: sidebarKey) }
-    }
-
-    private var fileURL: URL { Library.shared.url(for: book) }
-
-    init(book: Book) {
+    private init(book: Book, onClose: @escaping () -> Void) {
         self.book = book
-        super.init(nibName: nil, bundle: nil)
+        self.item = BookItem(url: Library.shared.url(for: book), title: book.title)
+        self.onClose = onClose
     }
 
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        title = book.title
-        navigationItem.largeTitleDisplayMode = .never
-        view.backgroundColor = .systemBackground
-        navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"),
-                                                            menu: makeMenu())
-
-        pdfView.translatesAutoresizingMaskIntoConstraints = false
-        pdfView.autoScales = true
-        pdfView.displayMode = .singlePageContinuous
-        pdfView.displayDirection = .vertical
-        pdfView.backgroundColor = .systemGray5
-        pdfView.document = PDFDocument(url: fileURL)
-
-        thumbs.translatesAutoresizingMaskIntoConstraints = false
-        thumbs.pdfView = pdfView
-        thumbs.thumbnailSize = CGSize(width: 90, height: 125)
-        thumbs.layoutMode = .vertical
-        thumbs.backgroundColor = .secondarySystemBackground
-        thumbs.clipsToBounds = true
-
-        view.addSubview(thumbs)
-        view.addSubview(pdfView)
-
-        thumbsWidth = thumbs.widthAnchor.constraint(equalToConstant: sidebarOn ? sidebarWidth : 0)
-        let g = view.safeAreaLayoutGuide
-        NSLayoutConstraint.activate([
-            thumbs.topAnchor.constraint(equalTo: g.topAnchor),
-            thumbs.bottomAnchor.constraint(equalTo: g.bottomAnchor),
-            thumbs.leadingAnchor.constraint(equalTo: g.leadingAnchor),
-            thumbsWidth,
-            pdfView.topAnchor.constraint(equalTo: g.topAnchor),
-            pdfView.bottomAnchor.constraint(equalTo: g.bottomAnchor),
-            pdfView.leadingAnchor.constraint(equalTo: thumbs.trailingAnchor),
-            pdfView.trailingAnchor.constraint(equalTo: g.trailingAnchor)
-        ])
-
-        NotificationCenter.default.addObserver(self, selector: #selector(pageChanged),
-                                               name: .PDFViewPageChanged, object: pdfView)
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        guard !restored, view.bounds.width > 0 else { return }
-        if book.lastPage > 0, let page = pdfView.document?.page(at: book.lastPage) {
-            pdfView.go(to: page)
-        }
-        restored = true
-    }
-
-    @objc private func pageChanged() {
-        guard restored, let doc = pdfView.document, let page = pdfView.currentPage else { return }
-        Library.shared.setPage(book.id, doc.index(for: page))
-    }
-
-    // MARK: Menu
-
-    private func makeMenu() -> UIMenu {
-        let pages = UIAction(title: "Страницы слева", image: UIImage(systemName: "sidebar.left"),
-                             state: sidebarOn ? .on : .off) { [weak self] _ in
-            self?.toggleSidebar()
-        }
-        let draw = UIAction(title: "Рисовать", image: UIImage(systemName: "pencil.tip.crop.circle")) { [weak self] _ in
-            self?.startMarkup()
-        }
-        return UIMenu(children: [pages, draw])
-    }
-
-    private func toggleSidebar() {
-        sidebarOn.toggle()
-        thumbsWidth.constant = sidebarOn ? sidebarWidth : 0
-        UIView.animate(withDuration: 0.25) { self.view.layoutIfNeeded() }
-        navigationItem.rightBarButtonItem?.menu = makeMenu()
-    }
-
-    // MARK: Markup (системный QuickLook, как в Файлах)
-
-    private func startMarkup() {
+    static func present(book: Book, from presenter: UIViewController, onClose: @escaping () -> Void) {
+        let viewer = BookViewer(book: book, onClose: onClose)
+        current = viewer
         let ql = QLPreviewController()
-        ql.dataSource = self
-        ql.delegate = self
+        ql.dataSource = viewer
+        ql.delegate = viewer
         ql.modalPresentationStyle = .fullScreen
-        present(ql, animated: true)
+        viewer.ql = ql
+        presenter.present(ql, animated: true) { viewer.startTracking() }
     }
+
+    // MARK: Запоминание страницы (best effort: ищем PDFView внутри QuickLook)
+
+    private func startTracking() {
+        let t = Timer(timeInterval: 0.4, repeats: true) { [weak self] _ in self?.tick() }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    private func tick() {
+        guard let root = ql?.view, let pdf = findPDFView(in: root), let doc = pdf.document else { return }
+        if !restored {
+            restored = true
+            let saved = Library.shared.lastPage(of: book.id)
+            if saved > 0, let page = doc.page(at: saved) { pdf.go(to: page) }
+            return
+        }
+        if let page = pdf.currentPage {
+            Library.shared.setPage(book.id, doc.index(for: page))
+        }
+    }
+
+    private func findPDFView(in view: UIView) -> PDFView? {
+        if let p = view as? PDFView { return p }
+        for sub in view.subviews {
+            if let p = findPDFView(in: sub) { return p }
+        }
+        return nil
+    }
+
+    private func finish() {
+        timer?.invalidate()
+        timer = nil
+        Library.shared.dropThumbnail(book.id)
+        onClose()
+        if BookViewer.current === self { BookViewer.current = nil }
+    }
+
+    // MARK: QLPreviewController
 
     func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
 
     func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
-        fileURL as NSURL
+        item
     }
 
     func previewController(_ controller: QLPreviewController,
@@ -122,16 +94,11 @@ final class ReaderViewController: UIViewController, QLPreviewControllerDataSourc
         .updateContents
     }
 
-    func previewControllerDidDismiss(_ controller: QLPreviewController) {
-        reloadDocument()
+    func previewController(_ controller: QLPreviewController, didUpdateContentsOf previewItem: QLPreviewItem) {
+        Library.shared.dropThumbnail(book.id)
     }
 
-    private func reloadDocument() {
-        var idx = book.lastPage
-        if let doc = pdfView.document, let page = pdfView.currentPage { idx = doc.index(for: page) }
-        Library.shared.dropThumbnail(book.id)
-        pdfView.document = PDFDocument(url: fileURL)
-        thumbs.pdfView = pdfView
-        if let page = pdfView.document?.page(at: idx) { pdfView.go(to: page) }
+    func previewControllerDidDismiss(_ controller: QLPreviewController) {
+        finish()
     }
 }

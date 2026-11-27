@@ -6,7 +6,6 @@ struct Book: Codable, Equatable {
     var title: String
     var inTrash: Bool = false
     var lastPage: Int = 0
-    var fileName: String { id + ".pdf" }
 }
 
 enum BookSize: Int, CaseIterable {
@@ -53,9 +52,35 @@ final class Library {
            let saved = try? JSONDecoder().decode([Book].self, from: data) {
             books = saved
         }
+        migrateOldFiles()
     }
 
-    func url(for book: Book) -> URL { dir.appendingPathComponent(book.fileName) }
+    /// Раньше файлы лежали как <id>.pdf, теперь <id>/<название>.pdf, чтобы системный просмотрщик показывал нормальное имя
+    private func migrateOldFiles() {
+        let fm = FileManager.default
+        for book in books {
+            let old = dir.appendingPathComponent(book.id + ".pdf")
+            guard fm.fileExists(atPath: old.path) else { continue }
+            let target = url(for: book)
+            try? fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? fm.moveItem(at: old, to: target)
+        }
+    }
+
+    private func safeFileName(_ title: String) -> String {
+        let bad = CharacterSet(charactersIn: "/\\:?*\"<>|")
+        let cleaned = title.components(separatedBy: bad).joined(separator: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (cleaned.isEmpty ? "Книга" : cleaned) + ".pdf"
+    }
+
+    private func folder(for book: Book) -> URL {
+        dir.appendingPathComponent(book.id, isDirectory: true)
+    }
+
+    func url(for book: Book) -> URL {
+        folder(for: book).appendingPathComponent(safeFileName(book.title))
+    }
 
     func list(trash: Bool) -> [Book] { books.filter { $0.inTrash == trash } }
 
@@ -69,10 +94,13 @@ final class Library {
     func add(from src: URL) {
         let scoped = src.startAccessingSecurityScopedResource()
         defer { if scoped { src.stopAccessingSecurityScopedResource() } }
-        let id = UUID().uuidString
-        let dst = dir.appendingPathComponent(id + ".pdf")
-        do { try FileManager.default.copyItem(at: src, to: dst) } catch { return }
-        books.append(Book(id: id, title: src.deletingPathExtension().lastPathComponent))
+        let book = Book(id: UUID().uuidString, title: src.deletingPathExtension().lastPathComponent)
+        let dst = url(for: book)
+        do {
+            try FileManager.default.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: src, to: dst)
+        } catch { return }
+        books.append(book)
         save()
     }
 
@@ -83,7 +111,7 @@ final class Library {
     }
 
     func deleteForever(_ book: Book) {
-        try? FileManager.default.removeItem(at: url(for: book))
+        try? FileManager.default.removeItem(at: folder(for: book))
         books.removeAll { $0.id == book.id }
         thumbCache.removeObject(forKey: book.id as NSString)
         save()
@@ -91,15 +119,19 @@ final class Library {
 
     func emptyTrash() {
         for b in list(trash: true) {
-            try? FileManager.default.removeItem(at: url(for: b))
+            try? FileManager.default.removeItem(at: folder(for: b))
             thumbCache.removeObject(forKey: b.id as NSString)
         }
         books.removeAll { $0.inTrash }
         save()
     }
 
+    func lastPage(of id: String) -> Int {
+        books.first(where: { $0.id == id })?.lastPage ?? 0
+    }
+
     func setPage(_ id: String, _ page: Int) {
-        guard let i = books.firstIndex(where: { $0.id == id }) else { return }
+        guard let i = books.firstIndex(where: { $0.id == id }), books[i].lastPage != page else { return }
         books[i].lastPage = page
         save(notify: false)
     }
